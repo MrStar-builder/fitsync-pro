@@ -451,7 +451,7 @@
 
       <!-- ==================== TAB 3: XUẤT & SAO LƯU DỮ LIỆU ==================== -->
       <section id="section-export" class="hidden space-y-5">
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           <div class="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 flex flex-col justify-between gap-4">
             <div>
               <div class="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center text-xl mb-3">📊</div>
@@ -464,6 +464,27 @@
               class="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs sm:text-sm transition">
               Tải xuống CSV Lịch Tập
             </button>
+          </div>
+
+          <div class="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 flex flex-col justify-between gap-4">
+            <div>
+              <div class="w-11 h-11 rounded-2xl bg-violet-500/15 text-violet-300 flex items-center justify-center text-xl mb-3">📝</div>
+              <h3 class="text-base font-extrabold text-white">Báo Cáo Tập Luyện (Markdown)</h3>
+              <p class="text-xs text-slate-400 mt-1 leading-relaxed">
+                Xuất báo cáo ngày đang chọn hoặc toàn bộ tuần dưới dạng .md, gồm bài tập, dụng cụ, mức tạ, sets/reps, mức độ hoàn thành, so sánh tiến độ với tuần trước và ghi chú cho tuần tiếp theo. Phù hợp gửi cho trợ lý AI phân tích.
+              </p>
+              <p id="markdown-export-context" class="text-[11px] text-violet-300 mt-2">Phạm vi: tuần và ngày đang chọn</p>
+            </div>
+            <div class="grid grid-cols-1 gap-2">
+              <button type="button" onclick="exportWorkoutMarkdown('day')"
+                class="w-full py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-slate-950 font-extrabold text-xs transition">
+                Tải Markdown ngày đang chọn
+              </button>
+              <button type="button" onclick="exportWorkoutMarkdown('week')"
+                class="w-full py-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border border-violet-500/30 font-extrabold text-xs transition">
+                Tải Markdown cả tuần
+              </button>
+            </div>
           </div>
 
           <div class="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 flex flex-col justify-between gap-4">
@@ -2145,6 +2166,47 @@
       });
     }
 
+    // Chuẩn hóa số tuần liên tục, giữ nguyên toàn bộ nội dung từng tuần.
+    // Ví dụ: W1, W3, W4 -> W1, W2, W3; chỉ đổi khóa/nhãn tuần.
+    function normalizeWeekSequence(preferredActiveWeekId = appState.activeWeekId) {
+      const weeks = appState.data?.weeks;
+      if (!weeks || typeof weeks !== 'object') return false;
+
+      const oldIds = getSortedWeekIds();
+      if (!oldIds.length) return false;
+
+      let preferredIndex = oldIds.indexOf(preferredActiveWeekId);
+      if (preferredIndex < 0) {
+        const preferredNumber = parseInt(String(preferredActiveWeekId || '').replace(/\\D/g, ''), 10);
+        if (Number.isFinite(preferredNumber) && preferredNumber > 0 && preferredNumber <= oldIds.length) {
+          preferredIndex = preferredNumber - 1;
+        }
+      }
+      const normalizedWeeks = {};
+      let changed = false;
+
+      oldIds.forEach((oldId, index) => {
+        const newId = `W${index + 1}`;
+        const week = weeks[oldId];
+        if (!week) return;
+
+        if (oldId !== newId || week.id !== newId) changed = true;
+        week.id = newId;
+        week.label = newId === 'W1' ? 'W1 (Tuần Gốc)' : newId;
+        normalizedWeeks[newId] = week;
+      });
+
+      if (Object.keys(weeks).length !== Object.keys(normalizedWeeks).length) changed = true;
+      appState.data.weeks = normalizedWeeks;
+
+      const normalizedIds = Object.keys(normalizedWeeks);
+      appState.activeWeekId = preferredIndex >= 0
+        ? (normalizedIds[preferredIndex] || normalizedIds[0] || 'W1')
+        : (normalizedIds[0] || 'W1');
+
+      return changed;
+    }
+
 
     // ==================== THƯ VIỆN LỊCH TẬP CỘNG ĐỒNG (FIREBASE) ====================
     let publicWorkoutItems = [];
@@ -2372,6 +2434,7 @@
 
     function applyPublicWorkoutAsNewWeek() {
       if (!activePublicWorkout || !appState.data?.weeks) return;
+      normalizeWeekSequence(appState.activeWeekId);
       const weekIds = getSortedWeekIds();
       const maxNum = weekIds.reduce((max, id) => Math.max(max, parseInt(id.replace(/\D/g, ''), 10) || 1), 1);
       const newWeekId = `W${maxNum + 1}`;
@@ -2702,6 +2765,7 @@
     function enterAppSession(userObj, dataObj) {
       appState.currentUser = userObj;
       appState.data = dataObj && dataObj.weeks ? dataObj : createDefaultFitnessData(true);
+      const weekSequenceNormalizedOnLogin = normalizeWeekSequence(appState.activeWeekId);
       if (!Array.isArray(appState.data.inbodyLogs)) {
         appState.data.inbodyLogs = [];
       }
@@ -2740,9 +2804,14 @@
               if (incomingData && incomingData.weeks) {
                 isApplyingRemoteUpdate = true;
                 appState.data = incomingData;
+                const remoteWeekSequenceNormalized = normalizeWeekSequence(appState.activeWeekId);
                 renderWorkoutSection();
                 renderInbodySection();
                 updateSyncUI('synced', 'Đã đồng bộ Cloud');
+                if (remoteWeekSequenceNormalized) {
+                  // Ghi lại cách đánh số tuần liên tục, không thay đổi nội dung từng tuần.
+                  persistUserData();
+                }
                 setTimeout(() => { isApplyingRemoteUpdate = false; }, 150);
               }
             } catch (parseErr) {
@@ -2754,6 +2823,11 @@
           console.error('Snapshot listener error:', err);
           updateSyncUI('error', 'Mất kết nối đồng bộ');
         });
+      }
+
+      if (weekSequenceNormalizedOnLogin) {
+        // Tự đồng bộ lại dữ liệu cũ đang bị khuyết số tuần sau khi nâng cấp phiên bản.
+        persistUserData();
       }
     }
 
@@ -3700,6 +3774,8 @@
       // 3. Render chi tiết buổi tập của ngày đang chọn
       const dayMeta = DAYS_OF_WEEK.find(d => d.key === appState.selectedDay) || DAYS_OF_WEEK[0];
       const activeDayObj = currentWeek.days[appState.selectedDay];
+      const markdownScope = document.getElementById('markdown-export-context');
+      if (markdownScope) markdownScope.textContent = `Phạm vi hiện tại: ${appState.activeWeekId} • ${dayMeta.label}`;
 
       document.getElementById('current-day-badge').textContent = `${appState.activeWeekId} • ${dayMeta.label.toUpperCase()}`;
       document.getElementById('session-title-input').value = activeDayObj.title || '';
@@ -4084,6 +4160,7 @@
     };
 
     window.cloneWeekFromW1 = function() {
+      normalizeWeekSequence(appState.activeWeekId);
       const weekIds = getSortedWeekIds();
       const maxNum = weekIds.reduce((m, id) => Math.max(m, parseInt(id.replace(/\D/g, ''), 10) || 1), 1);
       const newWeekId = 'W' + (maxNum + 1);
@@ -4121,12 +4198,41 @@
     };
 
     window.deleteCurrentWeek = function() {
-      if (appState.activeWeekId === 'W1') return;
-      delete appState.data.weeks[appState.activeWeekId];
-      appState.activeWeekId = 'W1';
+      const deletingWeekId = appState.activeWeekId;
+      if (!deletingWeekId || deletingWeekId === 'W1') {
+        showToast('W1 là tuần gốc và không thể xóa.', 'info');
+        return;
+      }
+
+      const oldWeekIds = getSortedWeekIds();
+      const deleteIndex = oldWeekIds.indexOf(deletingWeekId);
+      if (deleteIndex < 0 || !appState.data?.weeks?.[deletingWeekId]) {
+        showToast('Không tìm thấy tuần cần xóa.', 'error');
+        return;
+      }
+
+      const laterWeeks = oldWeekIds.slice(deleteIndex + 1);
+      const renumberNotice = laterWeeks.length
+        ? `\\n\\nCác tuần phía sau sẽ tự động đánh số lại liên tục: ${laterWeeks.map((id, i) => `${id} → W${deleteIndex + i + 1}`).join(', ')}.`
+        : '';
+      const confirmed = confirm(
+        `Xóa ${deletingWeekId}? Nội dung của tuần này sẽ bị xóa khỏi lịch cá nhân.${renumberNotice}\\n\\nCác tuần còn lại sẽ giữ nguyên bài tập, mức tạ, ghi chú và trạng thái hoàn thành.`
+      );
+      if (!confirmed) return;
+
+      // Chuyển về tuần liền trước, sau đó gom lại số tuần W1...Wn.
+      const fallbackOldWeekId = oldWeekIds[Math.max(0, deleteIndex - 1)] || 'W1';
+      delete appState.data.weeks[deletingWeekId];
+      normalizeWeekSequence(fallbackOldWeekId);
+
       renderWorkoutSection();
       persistUserData();
-      showToast('Đã xóa tuần tập và quay về W1.', 'info');
+      showToast(
+        laterWeeks.length
+          ? `Đã xóa ${deletingWeekId} và đánh số lại các tuần phía sau.`
+          : `Đã xóa ${deletingWeekId}.`,
+        'success'
+      );
     };
 
     window.toggleExerciseCompleted = function(exId) {
@@ -5511,6 +5617,255 @@
       showToast('Đã tải xuống tệp CSV Lịch tập!', 'success');
     };
 
+    // ==================== XUẤT BÁO CÁO TẬP LUYỆN MARKDOWN CHO AI ====================
+    function markdownValue(value, fallback = '—') {
+      const text = value === null || value === undefined ? '' : String(value).trim();
+      return (text || fallback).replace(/\|/g, '\\|').replace(/\r\n?/g, '\n');
+    }
+
+    function markdownSafeFilename(value) {
+      return String(value || 'fitsync')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .toLowerCase() || 'fitsync';
+    }
+
+    function formatMarkdownSigned(value, suffix = '') {
+      const number = Number(value) || 0;
+      if (Math.abs(number) < 0.0001) return `0${suffix}`;
+      return `${number > 0 ? '+' : '−'}${formatCompactNumber(Math.abs(number))}${suffix}`;
+    }
+
+    function getMarkdownLoadLabel(exercise) {
+      if (exercise.unit === 'bw') return 'Trọng lượng cơ thể (BW)';
+      if (exercise.unit === 'band') {
+        const band = RESISTANCE_BAND_COLORS.find(item => item.id === exercise.bandColor) || RESISTANCE_BAND_COLORS[2];
+        return `${parseInt(exercise.bandCount, 10) || 1} dây ${band.name}${band.tension ? ` (${band.tension})` : ''}`;
+      }
+      const weight = Number.parseFloat(exercise.weight);
+      return `${Number.isFinite(weight) ? formatCompactNumber(weight) : '0'} ${(exercise.unit || 'kg').toUpperCase()}`;
+    }
+
+    function getMarkdownExerciseProgress(exercise, weekId, dayKey) {
+      const previous = findPreviousWeekExerciseRecord(exercise, weekId, dayKey);
+      if (!previous || !previous.exercise) {
+        return '- **So sánh với tuần trước:** Chưa có bản ghi phù hợp ở các tuần trước (bài mới hoặc chưa có dữ liệu đối chiếu).';
+      }
+
+      const previousExercise = previous.exercise;
+      const previousWeekLabel = previous.weekId || 'tuần trước';
+
+      if (isCardioExercise(exercise)) {
+        const currentStats = calculateExerciseVolume(exercise);
+        const previousStats = calculateExerciseVolume(previousExercise);
+        const durationDiff = currentStats.durationMinutes - previousStats.durationMinutes;
+        const distanceDiff = currentStats.distanceKm - previousStats.distanceKm;
+        const previousIntervals = previousStats.intervals || [];
+        const currentIntervals = currentStats.intervals || [];
+        const intervalCount = Math.max(previousIntervals.length, currentIntervals.length);
+        const intervalComparisons = [];
+        for (let i = 0; i < intervalCount; i++) {
+          const before = previousIntervals[i];
+          const after = currentIntervals[i];
+          if (before && after) {
+            intervalComparisons.push(
+              `  - Quãng ${i + 1}: độ dốc ${formatCompactNumber(before.incline)}% → ${formatCompactNumber(after.incline)}%; tốc độ ${formatCompactNumber(before.speed)} → ${formatCompactNumber(after.speed)} km/h; thời gian ${formatCardioDuration(before.duration)} → ${formatCardioDuration(after.duration)}.`
+            );
+          } else if (after) {
+            intervalComparisons.push(`  - Quãng ${i + 1}: quãng mới, ${formatCompactNumber(after.incline)}%, ${formatCompactNumber(after.speed)} km/h, ${formatCardioDuration(after.duration)}.`);
+          } else if (before) {
+            intervalComparisons.push(`  - Quãng ${i + 1}: không còn trong kế hoạch hiện tại (tuần trước: ${formatCompactNumber(before.incline)}%, ${formatCompactNumber(before.speed)} km/h, ${formatCardioDuration(before.duration)}).`);
+          }
+        }
+
+        return [
+          `- **So sánh với ${previousWeekLabel}:**`,
+          `  - Thời lượng: ${formatCardioDuration(previousStats.durationMinutes)} → ${formatCardioDuration(currentStats.durationMinutes)} (${formatMarkdownSigned(durationDiff, ' phút')}).`,
+          `  - Quãng đường ước tính: ${formatCompactNumber(previousStats.distanceKm)} km → ${formatCompactNumber(currentStats.distanceKm)} km (${formatMarkdownSigned(distanceDiff, ' km')}).`,
+          `  - Số quãng: ${previousIntervals.length} → ${currentIntervals.length}.`,
+          ...intervalComparisons
+        ].join('\n');
+      }
+
+      const previousStats = calculateExerciseVolume(previousExercise);
+      const currentStats = calculateExerciseVolume(exercise);
+      const previousLoad = getMarkdownLoadLabel(previousExercise);
+      const currentLoad = getMarkdownLoadLabel(exercise);
+      const previousSetRep = `${previousStats.sets} sets (${previousStats.formattedChain} reps)`;
+      const currentSetRep = `${currentStats.sets} sets (${currentStats.formattedChain} reps)`;
+      const totalRepDiff = currentStats.totalReps - previousStats.totalReps;
+
+      const rows = [
+        `- **So sánh với ${previousWeekLabel}:**`,
+        `  - Mức tạ/dụng cụ: ${previousLoad} → ${currentLoad}.`,
+        `  - Sets và reps: ${previousSetRep} → ${currentSetRep}.`,
+        `  - Tổng reps: ${previousStats.totalReps} → ${currentStats.totalReps} (${formatMarkdownSigned(totalRepDiff, ' reps')}).`
+      ];
+
+      const isExternalLoad = !['bw', 'band'].includes(previousStats.unit) && !['bw', 'band'].includes(currentStats.unit);
+      if (isExternalLoad) {
+        const previousVolumeKg = previousStats.volumeKg;
+        const currentVolumeKg = currentStats.volumeKg;
+        const volumeDiffKg = currentVolumeKg - previousVolumeKg;
+        const volumePct = previousVolumeKg > 0 ? (volumeDiffKg / previousVolumeKg) * 100 : null;
+        rows.push(`  - Volume quy đổi: ${formatCompactNumber(previousVolumeKg)} kg → ${formatCompactNumber(currentVolumeKg)} kg (${formatMarkdownSigned(volumeDiffKg, ' kg')}${volumePct === null ? '' : `; ${formatMarkdownSigned(volumePct, '%')}`}).`);
+        if (previousExercise.unit === exercise.unit) {
+          const loadDiff = (Number.parseFloat(exercise.weight) || 0) - (Number.parseFloat(previousExercise.weight) || 0);
+          rows.push(`  - Thay đổi mức tạ: ${formatMarkdownSigned(loadDiff, ` ${(exercise.unit || 'kg').toUpperCase()}`)}.`);
+        }
+      }
+      return rows.join('\n');
+    }
+
+    function buildMarkdownExerciseSection(exercise, index, weekId, dayKey) {
+      const name = markdownValue(exercise.name, 'Bài tập không tên');
+      const equipment = markdownValue(exercise.equipment);
+      const status = exercise.completed ? '✅ Đã hoàn thành' : '⬜ Chưa hoàn thành';
+      const notes = String(exercise.notes || '').trim();
+      const lines = [`### ${index + 1}. ${name}`, '', `- **Dụng cụ:** ${equipment}`];
+
+      if (isCardioExercise(exercise)) {
+        const intervals = normalizeCardioIntervals(exercise.intervals);
+        const duration = getCardioDurationMinutes(intervals);
+        const distance = getCardioDistanceKm(intervals);
+        lines.push(
+          '- **Hệ bài tập:** Chạy bộ / Đi bộ (Cardio)',
+          '- **Mức tạ:** Không áp dụng',
+          '- **Sets / Reps:** Không áp dụng; sử dụng các quãng Interval',
+          '',
+          '| Quãng | Độ dốc | Tốc độ | Thời gian |',
+          '|---:|---:|---:|---:|'
+        );
+        intervals.forEach((interval, intervalIndex) => {
+          lines.push(`| ${intervalIndex + 1} | ${formatCompactNumber(interval.incline)}% | ${formatCompactNumber(interval.speed)} km/h | ${formatCardioDuration(interval.duration)} |`);
+        });
+        lines.push(
+          '',
+          `- **Tổng thời gian:** ${formatCardioDuration(duration)}`,
+          `- **Quãng đường ước tính:** ${formatCompactNumber(distance)} km`
+        );
+      } else {
+        const stats = calculateExerciseVolume(exercise);
+        const repsList = Array.isArray(exercise.repsList) ? exercise.repsList : [];
+        lines.push(
+          '- **Hệ bài tập:** Sức mạnh / Kháng lực',
+          `- **Mức tạ / tải:** ${getMarkdownLoadLabel(exercise)}`,
+          `- **Số sets:** ${stats.sets}`,
+          `- **Reps từng set:** ${repsList.length ? repsList.map(value => markdownValue(value, '0')).join(' / ') : '—'}`,
+          `- **Tổng reps:** ${stats.totalReps}`
+        );
+        if (exercise.unit === 'bw') {
+          lines.push('- **Volume tạ:** Không tính theo kg (bài tập trọng lượng cơ thể).');
+        } else if (exercise.unit === 'band') {
+          lines.push('- **Volume tạ:** Không quy đổi sang kg (dây kháng lực).');
+        } else {
+          lines.push(`- **Volume ước tính:** ${formatCompactNumber(stats.volumeKg)} kg`);
+        }
+      }
+
+      lines.push(
+        `- **Mức độ hoàn thành:** ${status}`,
+        getMarkdownExerciseProgress(exercise, weekId, dayKey),
+        '',
+        '**Ghi chú dành cho tuần/buổi tập tiếp theo:**'
+      );
+
+      if (notes) {
+        lines.push(...notes.split(/\r?\n/).map(noteLine => `> ${markdownValue(noteLine, '')}`));
+      } else {
+        lines.push('> Chưa có ghi chú.');
+      }
+
+      return lines.join('\n');
+    }
+
+    function buildMarkdownDaySection(weekId, dayMeta, dayObj) {
+      const safeDay = dayObj || { isRest: false, title: '', exercises: [] };
+      const modeLabels = [];
+      if (appState.data.weeks[weekId]?.deloadEnabled) modeLabels.push('Deload tuần');
+      else if (safeDay.deloadEnabled) modeLabels.push('Deload ngày');
+      if (safeDay.rushInEnabled) modeLabels.push('Rush-In');
+
+      const heading = `## ${dayMeta.label} — ${markdownValue(safeDay.title || (safeDay.isRest ? 'Ngày nghỉ' : 'Buổi tập'))}`;
+      const exercises = Array.isArray(safeDay.exercises) ? safeDay.exercises : [];
+      const doneCount = exercises.filter(item => !!item.completed).length;
+      const modeText = modeLabels.length ? modeLabels.join(' + ') : 'Chế độ thường';
+      const lines = [
+        heading,
+        '',
+        `- **Trạng thái ngày:** ${safeDay.isRest ? 'Ngày nghỉ' : 'Ngày tập'}`,
+        `- **Chế độ:** ${modeText}`,
+        `- **Tiến độ:** ${doneCount}/${exercises.length} bài hoàn thành`,
+        ''
+      ];
+
+      if (safeDay.isRest) {
+        lines.push('_Ngày nghỉ — không có bài tập được ghi nhận._');
+      } else if (!exercises.length) {
+        lines.push('_Chưa có bài tập trong ngày này._');
+      } else {
+        exercises.forEach((exercise, index) => {
+          if (index > 0) lines.push('', '---', '');
+          lines.push(buildMarkdownExerciseSection(exercise, index, weekId, dayMeta.key));
+        });
+      }
+      return lines.join('\n');
+    }
+
+    window.exportWorkoutMarkdown = function(scope = 'day') {
+      if (!appState.data?.weeks || !appState.currentUser) {
+        showToast('Không có dữ liệu lịch tập để xuất.', 'error');
+        return;
+      }
+
+      const weekId = appState.activeWeekId;
+      const week = appState.data.weeks[weekId];
+      if (!week) {
+        showToast('Không tìm thấy tuần đang chọn.', 'error');
+        return;
+      }
+
+      const selectedDayMeta = DAYS_OF_WEEK.find(day => day.key === appState.selectedDay) || DAYS_OF_WEEK[0];
+      const selectedDays = scope === 'week' ? DAYS_OF_WEEK : [selectedDayMeta];
+
+      let totalExercises = 0;
+      let totalCompleted = 0;
+      const reportLines = [
+        '# FitSync Pro — Báo cáo tập luyện',
+        '',
+        `- **Tài khoản:** ${markdownValue(appState.currentUser.displayName || appState.currentUser.username)}`,
+        `- **Phạm vi:** ${scope === 'week' ? `Toàn bộ ${weekId}` : `${weekId} — ${selectedDayMeta.label}`}`,
+        `- **Thời điểm xuất:** ${new Date().toLocaleString('vi-VN')}`,
+        `- **Số ngày trong báo cáo:** ${selectedDays.length}`,
+        ''
+      ];
+
+      selectedDays.forEach((dayMeta, dayIndex) => {
+        const dayObj = week.days?.[dayMeta.key] || { isRest: false, title: '', exercises: [] };
+        const exercises = Array.isArray(dayObj.exercises) ? dayObj.exercises : [];
+        totalExercises += exercises.length;
+        totalCompleted += exercises.filter(item => !!item.completed).length;
+        if (dayIndex > 0) reportLines.push('', '---', '');
+        reportLines.push(buildMarkdownDaySection(weekId, dayMeta, dayObj));
+      });
+
+      reportLines.splice(5, 0, `- **Tổng bài tập:** ${totalExercises}`, `- **Đã hoàn thành:** ${totalCompleted}`, `- **Chưa hoàn thành:** ${totalExercises - totalCompleted}`);
+      reportLines.push('', '---', '', '## Tổng kết cho trợ lý AI', '');
+      reportLines.push(`- **Số bài hoàn thành:** ${totalCompleted}/${totalExercises}.`);
+      reportLines.push('- Hãy phân tích tiến độ tăng tải, số sets/reps, volume, mức độ hoàn thành và các ghi chú cho tuần tiếp theo dựa trên dữ liệu đã xuất.');
+      reportLines.push('- Phân biệt bài tập sức mạnh với cardio; không diễn giải thông số độ dốc/tốc độ/thời gian thành sets hoặc reps.');
+
+      const content = reportLines.join('\n') + '\n';
+      const suffix = scope === 'week'
+        ? `${markdownSafeFilename(weekId)}`
+        : `${markdownSafeFilename(weekId)}_${markdownSafeFilename(selectedDayMeta.key)}`;
+      const filename = `FitSync_BaoCao_${suffix}_${markdownSafeFilename(appState.currentUser.username)}.md`;
+      triggerFileDownload(filename, content, 'text/markdown;charset=utf-8');
+      showToast(`Đã xuất báo cáo Markdown ${scope === 'week' ? 'toàn tuần' : 'ngày đang chọn'}.`, 'success');
+    };
+
     window.exportInbodyCSV = function() {
       const rows = [['Ngày đo', 'Cân nặng (kg)', 'Body Fat (%)', 'Muscle Mass (kg)', 'Ghi chú']];
       (appState.data.inbodyLogs || []).forEach(l => {
@@ -5541,6 +5896,7 @@
           const restored = parsed.data || parsed;
           if (!restored || !restored.weeks) throw new Error('Tệp JSON không hợp lệ.');
           appState.data = restored;
+          normalizeWeekSequence(appState.activeWeekId);
           renderWorkoutSection();
           renderInbodySection();
           persistUserData();
